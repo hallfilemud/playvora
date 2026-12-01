@@ -1,0 +1,87 @@
+# Builds an unsigned Playvora.ipa on GitHub's Mac machines.
+# SideStore signs it with your own Apple ID when you install it, and keeps it refreshed.
+#
+# Run it: GitHub → Actions → "Build iPhone app" → Run workflow.
+# It also runs on every push to main. Takes ~20–30 minutes.
+# The .ipa is attached to the "latest" release, so you can download it straight on your iPhone.
+
+name: Build iPhone app
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths-ignore: ['**.md']
+
+permissions:
+  contents: write # to publish the .ipa as a release
+
+concurrency:
+  group: ipa
+  cancel-in-progress: true
+
+jobs:
+  ipa:
+    runs-on: macos-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci --legacy-peer-deps
+
+      - name: Generate the iOS project
+        run: npx expo prebuild --platform ios --clean
+        env:
+          CI: 1
+
+      - name: Build (unsigned — SideStore signs it on your phone)
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -workspace ios/Playvora.xcworkspace \
+            -scheme Playvora \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$RUNNER_TEMP/Playvora.xcarchive" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            archive 2>&1 | tail -n 300
+
+      - name: Package .ipa
+        run: |
+          cd "$RUNNER_TEMP"
+          rm -rf Payload Playvora.ipa
+          mkdir Payload
+          cp -R Playvora.xcarchive/Products/Applications/Playvora.app Payload/
+          zip -qry Playvora.ipa Payload
+          ls -lh Playvora.ipa
+
+      - name: Keep a copy with this run
+        uses: actions/upload-artifact@v4
+        with:
+          name: Playvora-ipa
+          path: ${{ runner.temp }}/Playvora.ipa
+          retention-days: 30
+
+      - name: Publish to the "latest" release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: Playvora (latest build)
+          body: |
+            Built from ${{ github.sha }}.
+            On your iPhone: download Playvora.ipa, tap Share → SideStore (or open SideStore → My Apps → +).
+          files: ${{ runner.temp }}/Playvora.ipa
+          make_latest: true
